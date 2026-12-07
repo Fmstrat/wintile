@@ -93,6 +93,20 @@ var KeyBindingsManager = class KeyBindingsManager {
     }
 
     /**
+     * Re-assert that our own bindings are allowed in every shell mode.
+     *
+     * The shell restricts external bindings while a modal is up (screen shield,
+     * overview, an extension menu) and restores the previous set when that modal
+     * pops, so a binding registered while a modal was up can end up allowed in no
+     * mode at all: the grab exists, the key does nothing, nothing is logged. ALL
+     * is what add() asks for anyway, so this widens nothing.
+     */
+    reallow() {
+        for (let {name} of this._keybindings.values())
+            Main.wm.allowKeybinding(name, Shell.ActionMode.ALL);
+    }
+
+    /**
      * Remove all keybindings
      */
     removeAll() {

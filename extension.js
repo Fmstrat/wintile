@@ -30,7 +30,7 @@ const SHELL_VERSION = parseFloat(Config.PACKAGE_VERSION);
 /* END G45 */
 
 let onWindowGrabBegin, onWindowGrabEnd;
-let requestMoveTimer, checkForMoveTimer, windowGrabBeginTimer, windowGrabEndTimer, checkIfNearGridTimer, keyManagerTimer;
+let requestMoveTimer, checkForMoveTimer, windowGrabBeginTimer, windowGrabEndTimer, checkIfNearGridTimer, keyManagerTimer, keyBindingWatchdog;
 let preview;
 let windowMoving = false;
 let dragStart = null;
@@ -95,6 +95,67 @@ function updateSettings() {
 }
 
 let keyManager = null;
+let watchdogReported = false;
+
+/**
+ * The accelerators WinTile needs and what each one does. Kept as data so the
+ * whole set can be registered in one place.
+ *
+ * @type {Array<Array>} - pairs of accelerator and callback
+ */
+const KEYBINDINGS = [
+    ['<Super><Control>left', () => requestMove('left', true)],
+    ['<Super><Control>right', () => requestMove('right', true)],
+    ['<Super><Control>up', () => requestMove('up', true)],
+    ['<Super><Control>down', () => requestMove('down', true)],
+    ['<Super>left', () => requestMove('left')],
+    ['<Super>right', () => requestMove('right')],
+    ['<Super>up', () => requestMove('up')],
+    ['<Super>down', () => requestMove('down')],
+];
+
+/**
+ * Register every accelerator with the shell, and log which action each became.
+ */
+function addKeybindings() {
+    if (!keyManager)
+        return;
+    let actions = KEYBINDINGS.map(([accel, callback]) => keyManager.add(accel, callback));
+    _log(`addKeybindings) actions: ${actions.join(',')}`);
+}
+
+/**
+ * The shell can leave our accelerators dead while the extension still reports
+ * itself ACTIVE: an accelerator grabbed while a modal (screen shield, overview,
+ * an extension menu) is up can end up allowed in no mode once that modal pops,
+ * and a grab that was dropped is never reported at all. Both look identical from
+ * here: the mouse preview keeps working, every key is silent, nothing is logged,
+ * and only a disable/enable cycle heals it. grab_accelerator() only succeeds
+ * when the accelerator is free, so a probe that succeeds proves our grab is
+ * gone: take the whole set back. The probe is released first, so the bindings
+ * always end up owned by keyManager, which also re-allows them.
+ */
+function keyBindingWatchdogTick() {
+    if (!keyManager)
+        return GLib.SOURCE_CONTINUE;
+
+    let probe = global.display.grab_accelerator('<Super>left', 0);
+    if (probe === Meta.KeyBindingAction.NONE) {
+        // Grab alive; the allowed-modes side is invisible, so re-assert it.
+        keyManager.reallow();
+        if (!watchdogReported) {
+            watchdogReported = true;
+            _log('keyBindingWatchdog) armed, <Super>left held');
+        }
+        return GLib.SOURCE_CONTINUE;
+    }
+
+    _log('keyBindingWatchdog) <Super>left was free, taking all bindings back');
+    global.display.ungrab_accelerator(probe);
+    keyManager.removeAll();
+    addKeybindings();
+    return GLib.SOURCE_CONTINUE;
+}
 var oldbindings = {
     unmaximize: [],
     maximize: [],
@@ -1152,31 +1213,10 @@ var WintileExtension = class WintileExtension {
             _log('enable) org.gnome.shell.extensions.tiling-assistant does not exist');
         }
         keyManagerTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 3000, () => {
-            keyManager.add('<Super><Control>left', () => {
-                requestMove('left', true);
-            });
-            keyManager.add('<Super><Control>right', () => {
-                requestMove('right', true);
-            });
-            keyManager.add('<Super><Control>up', () => {
-                requestMove('up', true);
-            });
-            keyManager.add('<Super><Control>down', () => {
-                requestMove('down', true);
-            });
-            keyManager.add('<Super>left', () => {
-                requestMove('left');
-            });
-            keyManager.add('<Super>right', () => {
-                requestMove('right');
-            });
-            keyManager.add('<Super>up', () => {
-                requestMove('up');
-            });
-            keyManager.add('<Super>down', () => {
-                requestMove('down');
-            });
+            addKeybindings();
         });
+
+        keyBindingWatchdog = GLib.timeout_add_seconds(GLib.PRIORITY_LOW, 10, keyBindingWatchdogTick);
 
         onWindowGrabBegin = global.display.connect('grab-op-begin', (metaDisplay, metaScreen, metaWindow, _metaGrabOp, _gpointer) => {
             windowGrabBegin(metaScreen, metaWindow);
@@ -1256,6 +1296,9 @@ var WintileExtension = class WintileExtension {
             GLib.source_remove(checkIfNearGridTimer);
         if (keyManagerTimer)
             GLib.source_remove(keyManagerTimer);
+        if (keyBindingWatchdog)
+            GLib.source_remove(keyBindingWatchdog);
+        keyBindingWatchdog = null;
         gsettings = null;
         preview = null;
         dragStart = null;
